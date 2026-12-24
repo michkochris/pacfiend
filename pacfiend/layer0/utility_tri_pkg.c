@@ -13,6 +13,7 @@
 #include "utility_tri_pkg.h"
 #include "utility_tri_pkg_internal.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <sys/mman.h>
 
 /* ELF e_machine constants */
@@ -1436,8 +1437,9 @@ utility_error_t utility_tri_pkg_sink(const char *dest_dir, const char *file_path
 }
 
 /* ============================================================================
- * Unified Context-Aware Dropdown Shell Completion Engine (runepkg Model)
- * Shared by arch-utils (deb-pkg, rpm-pkg, arch-pkg), util_dvf, runepkg, pacfiend
+ * Unified Context-Aware Dropdown Shell Completion Engine (Layer 0 Master)
+ * Shared by arch-utils (deb-pkg, rpm-pkg, arch-pkg), util_dvf, runepkg,
+ * pacfiend, crackpkg, and omnivault / omniash.
  * ========================================================================== */
 
 static const char *const g_tri_target_specs[] = {
@@ -1464,7 +1466,7 @@ static const char *const g_tri_target_specs[] = {
 };
 
 static const char *const g_tri_top_tokens[] = {
-    "deb-pkg", "rpm-pkg", "arch-pkg",
+    "deb-pkg", "rpm-pkg", "arch-pkg", "deb", "rpm", "arch",
     "ar", "tar", "gzip", "xz", "zstd",
     "mkdir", "rm", "cp", "ln", "chmod", "chown", "touch",
     "md5sum", "sha256sum", "readlink",
@@ -1475,41 +1477,73 @@ static const char *const g_tri_top_tokens[] = {
 
 static const char *const g_tri_pkg_flags[] = {
     "--sync", "--update", "--install", "--uninstall", "--remove",
-    "--extract", "--status", "--complete", "--complete-installed",
-    "--completion-script", "--target=", "--root=", "--sysroot=",
+    "--search", "--info", "--show", "--download", "--extract", "--status",
+    "sync", "update", "install", "uninstall", "remove",
+    "search", "info", "show", "download", "extract", "status",
+    "--target=", "--root=", "--sysroot=",
     "--config=", "--mirror=", "--allow-live-root", "--help",
     NULL
 };
 
 static const char *const g_dvf_subcmds[] = {
-    "update", "install", "remove", "search", "sync", "list", "info",
-    "complete", "completion-script",
-    "--target=", "--root=", "--config=", "--mirror=", "--allow-live-root", "--help",
+    "update", "install", "remove", "uninstall", "search", "sync", "list",
+    "info", "show", "status",
+    "--print-config", "--print-config-file",
+    "--target=", "--root=", "--sysroot=", "--config=", "--mirror=",
+    "--allow-live-root", "--help",
     NULL
 };
 
 static const char *const g_runepkg_subcmds[] = {
-    "update", "install", "remove", "search", "list", "info", "status",
-    "--target=", "--root=", "--config=", "--help",
+    "update", "install", "remove", "uninstall", "purge", "upgrade",
+    "search", "list", "info", "show", "status", "verify", "transactions",
+    "download", "download-only", "download-depends", "download-build-depends",
+    "depends", "build-depends", "cross-depends",
+    "--install", "--remove", "--uninstall", "--purge", "--search",
+    "--info", "--show", "--status", "--print-config", "--print-config-file",
+    "--target=", "--root=", "--sysroot=", "--config=", "--allow-live-root",
+    "--help",
     NULL
 };
 
 static const char *const g_pacfiend_subcmds[] = {
     "--sync", "--update", "--sync-host", "--install", "--uninstall", "--remove",
-    "--search", "--status", "--extract", "--complete", "--complete-installed",
-    "--completion-script", "--print-config", "--print-config-file",
+    "--purge", "--search", "--info", "--show", "--status", "--extract",
+    "--print-config", "--print-config-file",
     "--target=", "--root=", "--sysroot=", "--config=", "--mirror=", "--repo=",
     "--allow-live-root", "--dry-run", "--help",
-    "sync", "update", "install", "remove", "search", "status", "extract",
+    "sync", "update", "install", "remove", "uninstall", "purge",
+    "search", "info", "show", "status", "extract",
     NULL
 };
 
+static const char *const g_crackpkg_subcmds[] = {
+    "--build", "--pack-dir", "--pack-dir=", "--pkgbuild=",
+    "--out-dir=", "--work-dir=", "--format=", "--target=",
+    "--pkgname=", "--pkgver=", "--pkgrel=", "--arch=",
+    "--printsrcinfo", "--skipchecksums", "--nocheck", "--clean",
+    "-i", "--install", "--root=", "--sysroot=", "--config=",
+    "--allow-live-root",
+    "-v", "--verbose", "-h", "--help",
+    NULL
+};
+
+static const char *const g_crackpkg_formats[] = {
+    "zst", "gz", "tar", NULL
+};
+
+static const char *const g_crackpkg_arches[] = {
+    "x86_64", "aarch64", "riscv64", "i686", "armv7h", "any", NULL
+};
+
 typedef struct {
-    FILE        *out;
-    char       **seen_tokens;
-    size_t       seen_count;
-    size_t       emitted;
-    size_t       max_results;
+    utility_ac_match_fn user_cb;
+    void               *user_ctx;
+    char              **seen_tokens;
+    size_t              seen_count;
+    size_t              emitted;
+    size_t              max_results;
+    int                 allow_dash_options;
 } tri_ac_emit_ctx_t;
 
 static int tri_token_already_used(const tri_ac_emit_ctx_t *ectx, const char *cand) {
@@ -1523,16 +1557,24 @@ static int tri_token_already_used(const tri_ac_emit_ctx_t *ectx, const char *can
     return 0;
 }
 
-static int tri_ac_dropdown_cb(const char *name, void *ctx) {
-    tri_ac_emit_ctx_t *ectx = (tri_ac_emit_ctx_t *)ctx;
-    if (!ectx || !name || !ectx->out) return 1;
+static int tri_emit_candidate(tri_ac_emit_ctx_t *ectx, const char *cand, int dedupe) {
+    int stop;
+    if (!ectx || !cand || !ectx->user_cb) return 1;
     if (ectx->emitted >= ectx->max_results) return 1;
-    if (tri_token_already_used(ectx, name)) {
+    if (dedupe && tri_token_already_used(ectx, cand)) {
         return 0;
     }
-    fprintf(ectx->out, "%s\n", name);
+    stop = ectx->user_cb(cand, ectx->user_ctx);
     ectx->emitted++;
-    return (ectx->emitted >= ectx->max_results) ? 1 : 0;
+    if (stop != 0 || ectx->emitted >= ectx->max_results) {
+        return 1;
+    }
+    return 0;
+}
+
+static int tri_ac_dropdown_cb(const char *name, void *ctx) {
+    tri_ac_emit_ctx_t *ectx = (tri_ac_emit_ctx_t *)ctx;
+    return tri_emit_candidate(ectx, name, 1);
 }
 
 static void tri_emit_static_matches(
@@ -1542,25 +1584,213 @@ static void tri_emit_static_matches(
 ) {
     size_t plen = prefix ? strlen(prefix) : 0U;
     size_t i;
+
     for (i = 0; list && list[i] != NULL; i++) {
         if (ectx->emitted >= ectx->max_results) break;
+
+        if (!ectx->allow_dash_options && list[i][0] == '-') {
+            continue;
+        }
+        if (ectx->allow_dash_options && list[i][0] != '-') {
+            continue;
+        }
+
         if (plen == 0U || strncmp(list[i], prefix, plen) == 0) {
-            if (!tri_token_already_used(ectx, list[i])) {
-                fprintf(ectx->out, "%s\n", list[i]);
-                ectx->emitted++;
+            if (tri_emit_candidate(ectx, list[i], 1) != 0) {
+                break;
             }
         }
     }
 }
 
-utility_error_t utility_tri_pkg_complete_line(
+static void tri_emit_prefixed_static_matches(
+    tri_ac_emit_ctx_t *ectx,
+    const char *flag_prefix,
+    const char *const *list,
+    const char *val_prefix
+) {
+    char buf[512];
+    size_t vlen = val_prefix ? strlen(val_prefix) : 0U;
+    size_t i;
+    for (i = 0; list && list[i] != NULL; i++) {
+        if (ectx->emitted >= ectx->max_results) break;
+        if (vlen == 0U || strncmp(list[i], val_prefix, vlen) == 0) {
+            snprintf(buf, sizeof(buf), "%s%s", flag_prefix, list[i]);
+            if (tri_emit_candidate(ectx, buf, 0) != 0) {
+                break;
+            }
+        }
+    }
+}
+
+static int tri_str_cmp_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+/*
+ * POSIX path completer for value flags (--root=, --sysroot=, --config=,
+ * --pkgbuild=, --out-dir=, --work-dir=, --pack-dir=).
+ * Expands a leading "~/" via HOME before opendir()/stat() while preserving
+ * "~/" in every emitted candidate.
+ */
+static void tri_complete_flag_path(
+    tri_ac_emit_ctx_t *ectx,
+    const char *flag_prefix,
+    const char *val_part,
+    int dir_only
+) {
+    char disp_dir[1024];
+    char fs_dir[1024];
+    char full_fs[2048];
+    char cand_buf[2048];
+    const char *base_pfx;
+    const char *last_slash;
+    const char *home_env;
+    size_t base_len;
+    DIR *dp;
+    struct dirent *de;
+    char **collected = NULL;
+    size_t col_count = 0U;
+    size_t col_cap = 0U;
+    size_t i;
+
+    if (!ectx || !flag_prefix || !val_part) return;
+
+    /* Handle bare "~" -> emit "<flag>~/" */
+    if (strcmp(val_part, "~") == 0) {
+        snprintf(cand_buf, sizeof(cand_buf), "%s~/", flag_prefix);
+        (void)tri_emit_candidate(ectx, cand_buf, 0);
+        return;
+    }
+
+    last_slash = strrchr(val_part, '/');
+    if (last_slash) {
+        size_t dlen = (size_t)(last_slash - val_part) + 1U;
+        if (dlen >= sizeof(disp_dir)) {
+            dlen = sizeof(disp_dir) - 1U;
+        }
+        memcpy(disp_dir, val_part, dlen);
+        disp_dir[dlen] = '\0';
+        base_pfx = last_slash + 1;
+    } else {
+        disp_dir[0] = '\0';
+        base_pfx = val_part;
+    }
+    base_len = strlen(base_pfx);
+
+    /* Expand leading "~/" against HOME for filesystem traversal only */
+    if (disp_dir[0] == '~' && disp_dir[1] == '/') {
+        home_env = getenv("HOME");
+        if (!home_env || home_env[0] == '\0') {
+            return;
+        }
+        snprintf(fs_dir, sizeof(fs_dir), "%s/%s", home_env, disp_dir + 2);
+    } else if (disp_dir[0] == '\0') {
+        strcpy(fs_dir, ".");
+    } else {
+        snprintf(fs_dir, sizeof(fs_dir), "%s", disp_dir);
+    }
+
+    dp = opendir(fs_dir);
+    if (!dp) {
+        return;
+    }
+
+    while ((de = readdir(dp)) != NULL) {
+        const char *dname = de->d_name;
+        struct stat st;
+        int is_dir = 0;
+        size_t flen;
+        char *dup;
+
+        if (strcmp(dname, ".") == 0 || strcmp(dname, "..") == 0) {
+            continue;
+        }
+        if (dname[0] == '.' && base_pfx[0] != '.') {
+            continue;
+        }
+        if (base_len > 0U && strncmp(dname, base_pfx, base_len) != 0) {
+            continue;
+        }
+
+        flen = strlen(fs_dir);
+        if (flen > 0U && fs_dir[flen - 1U] == '/') {
+            snprintf(full_fs, sizeof(full_fs), "%s%s", fs_dir, dname);
+        } else {
+            snprintf(full_fs, sizeof(full_fs), "%s/%s", fs_dir, dname);
+        }
+
+        if (stat(full_fs, &st) == 0 && S_ISDIR(st.st_mode)) {
+            is_dir = 1;
+        }
+        if (dir_only && !is_dir) {
+            continue;
+        }
+
+        snprintf(cand_buf, sizeof(cand_buf), "%s%s%s%s",
+                 flag_prefix, disp_dir, dname, is_dir ? "/" : "");
+
+        if (col_count >= col_cap) {
+            size_t new_cap = (col_cap == 0U) ? 32U : (col_cap * 2U);
+            char **next_arr;
+            if (new_cap > 512U) {
+                break;
+            }
+            next_arr = (char **)realloc(collected, new_cap * sizeof(char *));
+            if (!next_arr) {
+                break;
+            }
+            collected = next_arr;
+            col_cap = new_cap;
+        }
+
+        dup = (char *)malloc(strlen(cand_buf) + 1U);
+        if (!dup) {
+            break;
+        }
+        strcpy(dup, cand_buf);
+        collected[col_count++] = dup;
+    }
+    closedir(dp);
+
+    if (col_count > 1U) {
+        qsort(collected, col_count, sizeof(char *), tri_str_cmp_ptr);
+    }
+
+    for (i = 0; i < col_count; i++) {
+        if (tri_emit_candidate(ectx, collected[i], 0) != 0) {
+            break;
+        }
+    }
+
+    for (i = 0; i < col_count; i++) {
+        free(collected[i]);
+    }
+    free(collected);
+}
+
+typedef struct {
+    FILE *out;
+} tri_ac_file_ctx_t;
+
+static int tri_ac_file_emit_cb(const char *name, void *ctx) {
+    tri_ac_file_ctx_t *fctx = (tri_ac_file_ctx_t *)ctx;
+    if (!fctx || !fctx->out || !name) return 1;
+    fprintf(fctx->out, "%s\n", name);
+    return 0;
+}
+
+utility_error_t utility_tri_pkg_complete_line_cb(
     const utility_tri_cfg_t *cfg,
     utility_distro_id_t default_distro,
     utility_complete_mode_t mode,
     const char *comp_line,
     size_t comp_point,
     size_t max_results,
-    FILE *out
+    utility_ac_match_fn cb,
+    void *ctx
 ) {
     char line_copy[4096];
     char *tokens[64];
@@ -1574,11 +1804,12 @@ utility_error_t utility_tri_pkg_complete_line(
     utility_distro_id_t active_distro = default_distro;
     utility_complete_mode_t eff_mode = mode;
     int has_distro_tok = 0;
+    int has_explicit_root = 0;
     int action_kind = 0; /* 0 = none, 1 = install/repo, 2 = uninstall/installed */
     tri_ac_emit_ctx_t ectx;
     utility_error_t rc;
 
-    if (!out) {
+    if (!cb) {
         return UTILITY_ERROR_NULL_POINTER;
     }
     if (!comp_line) {
@@ -1632,11 +1863,14 @@ utility_error_t utility_tri_pkg_complete_line(
         if (strcmp(prog, "util_dvf") == 0 || strcmp(prog, "dvf") == 0) {
             eff_mode = UTILITY_COMPLETE_MODE_DVF;
             active_distro = UTILITY_DISTRO_FEDORA;
-        } else if (strcmp(prog, "runepkg") == 0) {
+        } else if (strcmp(prog, "runepkg") == 0 || strcmp(prog, "runas") == 0) {
             eff_mode = UTILITY_COMPLETE_MODE_RUNEPKG;
             active_distro = UTILITY_DISTRO_DEBIAN;
         } else if (strcmp(prog, "pacfiend") == 0) {
             eff_mode = UTILITY_COMPLETE_MODE_PACFIEND;
+            active_distro = UTILITY_DISTRO_ARCH;
+        } else if (strcmp(prog, "crackpkg") == 0) {
+            eff_mode = UTILITY_COMPLETE_MODE_CRACKPKG;
             active_distro = UTILITY_DISTRO_ARCH;
         } else {
             eff_mode = UTILITY_COMPLETE_MODE_ARCHUTILS;
@@ -1651,6 +1885,19 @@ utility_error_t utility_tri_pkg_complete_line(
                 has_distro_tok = 1;
             }
         }
+    } else if (eff_mode == UTILITY_COMPLETE_MODE_ARCHUTILS && tok_count > 0) {
+        const char *prog = strrchr(tokens[0], '/');
+        prog = prog ? (prog + 1) : tokens[0];
+        if (strcmp(prog, "deb-pkg") == 0) {
+            active_distro = UTILITY_DISTRO_DEBIAN;
+            has_distro_tok = 1;
+        } else if (strcmp(prog, "rpm-pkg") == 0) {
+            active_distro = UTILITY_DISTRO_FEDORA;
+            has_distro_tok = 1;
+        } else if (strcmp(prog, "arch-pkg") == 0) {
+            active_distro = UTILITY_DISTRO_ARCH;
+            has_distro_tok = 1;
+        }
     }
 
     /* Scan preceding tokens for config/root/target/distro/action context */
@@ -1658,12 +1905,24 @@ utility_error_t utility_tri_pkg_complete_line(
         const char *t = tokens[i];
         if (strncmp(t, "--config=", 9) == 0 && t[9] != '\0') {
             (void)utility_tri_cfg_load_file(&eff_cfg, t + 9);
+        } else if (strcmp(t, "--config") == 0 && i + 1U < tok_count) {
+            (void)utility_tri_cfg_load_file(&eff_cfg, tokens[++i]);
         } else if (strncmp(t, "--root=", 7) == 0 && t[7] != '\0') {
             (void)utility_tri_cfg_set_kv(&eff_cfg, "target_root", t + 7, NULL);
+            has_explicit_root = 1;
+        } else if (strcmp(t, "--root") == 0 && i + 1U < tok_count) {
+            (void)utility_tri_cfg_set_kv(&eff_cfg, "target_root", tokens[++i], NULL);
+            has_explicit_root = 1;
         } else if (strncmp(t, "--sysroot=", 10) == 0 && t[10] != '\0') {
             (void)utility_tri_cfg_set_kv(&eff_cfg, "target_root", t + 10, NULL);
+            has_explicit_root = 1;
+        } else if (strcmp(t, "--sysroot") == 0 && i + 1U < tok_count) {
+            (void)utility_tri_cfg_set_kv(&eff_cfg, "target_root", tokens[++i], NULL);
+            has_explicit_root = 1;
         } else if (strncmp(t, "--target=", 9) == 0 && t[9] != '\0') {
-            (void)utility_tri_cfg_set_target_spec(&eff_cfg, t + 9, 1);
+            (void)utility_tri_cfg_set_target_spec(&eff_cfg, t + 9, has_explicit_root ? 0 : 1);
+        } else if (strcmp(t, "--target") == 0 && i + 1U < tok_count) {
+            (void)utility_tri_cfg_set_target_spec(&eff_cfg, tokens[++i], has_explicit_root ? 0 : 1);
         } else if (strcmp(t, "deb-pkg") == 0) {
             active_distro = UTILITY_DISTRO_DEBIAN;
             has_distro_tok = 1;
@@ -1675,39 +1934,122 @@ utility_error_t utility_tri_pkg_complete_line(
             has_distro_tok = 1;
         } else if (strcmp(t, "--uninstall") == 0 || strcmp(t, "uninstall") == 0 ||
                    strcmp(t, "--remove") == 0 || strcmp(t, "remove") == 0 ||
+                   strcmp(t, "--purge") == 0 || strcmp(t, "purge") == 0 ||
+                   strcmp(t, "--status") == 0 || strcmp(t, "status") == 0 ||
                    strcmp(t, "-r") == 0 || strcmp(t, "-R") == 0) {
             action_kind = 2;
         } else if (strcmp(t, "--install") == 0 || strcmp(t, "install") == 0 ||
                    strcmp(t, "-i") == 0 || strcmp(t, "search") == 0 ||
                    strcmp(t, "--search") == 0 ||
-                   strcmp(t, "info") == 0 || strcmp(t, "download") == 0) {
+                   strcmp(t, "info") == 0 || strcmp(t, "--info") == 0 ||
+                   strcmp(t, "show") == 0 || strcmp(t, "--show") == 0 ||
+                   strcmp(t, "download") == 0 || strcmp(t, "--download") == 0 ||
+                   strcmp(t, "download-only") == 0 ||
+                   strcmp(t, "download-depends") == 0 ||
+                   strcmp(t, "download-build-depends") == 0 ||
+                   strcmp(t, "depends") == 0 ||
+                   strcmp(t, "build-depends") == 0 ||
+                   strcmp(t, "cross-depends") == 0 ||
+                   strcmp(t, "upgrade") == 0) {
             action_kind = 1;
         }
     }
 
     memset(&ectx, 0, sizeof(ectx));
-    ectx.out = out;
+    ectx.user_cb = cb;
+    ectx.user_ctx = ctx;
     ectx.seen_tokens = (tok_count > 1) ? (tokens + 1) : NULL;
     ectx.seen_count = (tok_count > 1) ? (tok_count - 1U) : 0U;
     ectx.emitted = 0;
     ectx.max_results = (max_results > 0) ? max_results : 99U;
+    {
+        int user_typed_dash = 0;
+        size_t orig_tok_count = tok_count;
+        if (cur_word[0] == '-') {
+            user_typed_dash = 1;
+        } else {
+            for (i = 0; i < orig_tok_count; i++) {
+                if (tokens[i] && tokens[i][0] == '-') {
+                    user_typed_dash = 1;
+                    break;
+                }
+            }
+        }
+        ectx.allow_dash_options = user_typed_dash;
+    }
 
     /* 1. Multi-arch --target=<arch>:<triplet> dropdown completion */
     if (strncmp(cur_word, "--target=", 9) == 0) {
-        const char *spec_pfx = cur_word + 9;
-        size_t slen = strlen(spec_pfx);
-        for (i = 0; g_tri_target_specs[i] != NULL; i++) {
-            if (ectx.emitted >= ectx.max_results) break;
-            if (slen == 0U || strncmp(g_tri_target_specs[i], spec_pfx, slen) == 0) {
-                fprintf(out, "--target=%s\n", g_tri_target_specs[i]);
-                ectx.emitted++;
-            }
-        }
+        tri_emit_prefixed_static_matches(&ectx, "--target=", g_tri_target_specs, cur_word + 9);
         return UTILITY_SUCCESS;
     }
 
-    /* 2. Package-name mmap autocomplete dropdown for install or uninstall */
-    if (action_kind != 0 && cur_word[0] != '-') {
+    /* 2. Value-flag POSIX path completion (with ~/ expansion preserving ~/) */
+    if (strncmp(cur_word, "--root=", 7) == 0) {
+        tri_complete_flag_path(&ectx, "--root=", cur_word + 7, 1);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--sysroot=", 10) == 0) {
+        tri_complete_flag_path(&ectx, "--sysroot=", cur_word + 10, 1);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--config=", 9) == 0) {
+        tri_complete_flag_path(&ectx, "--config=", cur_word + 9, 0);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--pkgbuild=", 11) == 0) {
+        tri_complete_flag_path(&ectx, "--pkgbuild=", cur_word + 11, 0);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--out-dir=", 10) == 0) {
+        tri_complete_flag_path(&ectx, "--out-dir=", cur_word + 10, 1);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--work-dir=", 11) == 0) {
+        tri_complete_flag_path(&ectx, "--work-dir=", cur_word + 11, 1);
+        return UTILITY_SUCCESS;
+    }
+    if (strncmp(cur_word, "--pack-dir=", 11) == 0) {
+        tri_complete_flag_path(&ectx, "--pack-dir=", cur_word + 11, 1);
+        return UTILITY_SUCCESS;
+    }
+
+    /* 3. crackpkg value-flag static enums (--format=, --arch=) */
+    if (eff_mode == UTILITY_COMPLETE_MODE_CRACKPKG) {
+        if (strncmp(cur_word, "--format=", 9) == 0) {
+            tri_emit_prefixed_static_matches(&ectx, "--format=", g_crackpkg_formats, cur_word + 9);
+            return UTILITY_SUCCESS;
+        }
+        if (strncmp(cur_word, "--arch=", 7) == 0) {
+            tri_emit_prefixed_static_matches(&ectx, "--arch=", g_crackpkg_arches, cur_word + 7);
+            return UTILITY_SUCCESS;
+        }
+        /* Space-separated --pack-dir <dir> */
+        if (tok_count >= 2U && strcmp(tokens[tok_count - 1U], "--pack-dir") == 0 && cur_word[0] != '-') {
+            tri_complete_flag_path(&ectx, "", cur_word, 1);
+            return UTILITY_SUCCESS;
+        }
+    }
+
+    /* 4. Space-separated --root / --sysroot / --config / --target fallback */
+    if (tok_count >= 2U && cur_word[0] != '-') {
+        const char *prev_tok = tokens[tok_count - 1U];
+        if (strcmp(prev_tok, "--root") == 0 || strcmp(prev_tok, "--sysroot") == 0) {
+            tri_complete_flag_path(&ectx, "", cur_word, 1);
+            return UTILITY_SUCCESS;
+        }
+        if (strcmp(prev_tok, "--config") == 0) {
+            tri_complete_flag_path(&ectx, "", cur_word, 0);
+            return UTILITY_SUCCESS;
+        }
+        if (strcmp(prev_tok, "--target") == 0) {
+            tri_emit_prefixed_static_matches(&ectx, "", g_tri_target_specs, cur_word);
+            return UTILITY_SUCCESS;
+        }
+    }
+
+    /* 5. Package-name mmap autocomplete dropdown (repo vs installed store) */
+    if (eff_mode != UTILITY_COMPLETE_MODE_CRACKPKG && action_kind != 0 && cur_word[0] != '-') {
         const char *ac_file;
         rc = utility_tri_cfg_resolve_paths(&eff_cfg, active_distro, &paths);
         if (rc != UTILITY_SUCCESS) {
@@ -1718,13 +2060,15 @@ utility_error_t utility_tri_pkg_complete_line(
         return UTILITY_SUCCESS;
     }
 
-    /* 3. Command / distro / flag dropdown suggestions */
+    /* 6. Command / distro / flag dropdown suggestions */
     if (eff_mode == UTILITY_COMPLETE_MODE_DVF) {
         tri_emit_static_matches(&ectx, g_dvf_subcmds, cur_word);
     } else if (eff_mode == UTILITY_COMPLETE_MODE_RUNEPKG) {
         tri_emit_static_matches(&ectx, g_runepkg_subcmds, cur_word);
     } else if (eff_mode == UTILITY_COMPLETE_MODE_PACFIEND) {
         tri_emit_static_matches(&ectx, g_pacfiend_subcmds, cur_word);
+    } else if (eff_mode == UTILITY_COMPLETE_MODE_CRACKPKG) {
+        tri_emit_static_matches(&ectx, g_crackpkg_subcmds, cur_word);
     } else {
         if (!has_distro_tok) {
             tri_emit_static_matches(&ectx, g_tri_top_tokens, cur_word);
@@ -1736,34 +2080,114 @@ utility_error_t utility_tri_pkg_complete_line(
     return UTILITY_SUCCESS;
 }
 
+utility_error_t utility_tri_pkg_complete_line(
+    const utility_tri_cfg_t *cfg,
+    utility_distro_id_t default_distro,
+    utility_complete_mode_t mode,
+    const char *comp_line,
+    size_t comp_point,
+    size_t max_results,
+    FILE *out
+) {
+    tri_ac_file_ctx_t fctx;
+    if (!out) {
+        return UTILITY_ERROR_NULL_POINTER;
+    }
+    fctx.out = out;
+    return utility_tri_pkg_complete_line_cb(
+        cfg, default_distro, mode, comp_line, comp_point, max_results,
+        tri_ac_file_emit_cb, &fctx
+    );
+}
+
+static void tri_sanitize_shell_ident(const char *raw, char *out, size_t out_sz) {
+    size_t i = 0;
+    size_t j = 0;
+    if (!out || out_sz < 2U) return;
+    if (!raw || raw[0] == '\0') {
+        strncpy(out, "arch_utils", out_sz - 1U);
+        out[out_sz - 1U] = '\0';
+        return;
+    }
+    /* Strip leading path if any */
+    {
+        const char *slash = strrchr(raw, '/');
+        if (slash && slash[1] != '\0') {
+            raw = slash + 1;
+        }
+    }
+    for (i = 0; raw[i] != '\0' && j + 1U < out_sz; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (isalnum(c)) {
+            out[j++] = (char)c;
+        } else {
+            out[j++] = '_';
+        }
+    }
+    if (j == 0U) {
+        strncpy(out, "arch_utils", out_sz - 1U);
+        out[out_sz - 1U] = '\0';
+        return;
+    }
+    out[j] = '\0';
+}
+
 void utility_tri_pkg_print_completion_script(const char *tool_name, FILE *out) {
     const char *t = (tool_name && tool_name[0] != '\0') ? tool_name : "arch-utils";
-    const char *fn_suffix = "arch_utils";
+    char fn_suffix[64];
     if (!out) return;
 
-    if (strcmp(t, "util_dvf") == 0 || strcmp(t, "dvf") == 0) {
-        fn_suffix = "util_dvf";
-    } else if (strcmp(t, "runepkg") == 0) {
-        fn_suffix = "runepkg";
-    } else if (strcmp(t, "pacfiend") == 0) {
-        fn_suffix = "pacfiend";
-    }
+    tri_sanitize_shell_ident(t, fn_suffix, sizeof(fn_suffix));
 
     fprintf(out, "# Unified Layer 0 dropdown tab-completion hook for %s (Bash / Zsh / omniash)\n", t);
     fprintf(out, "# Usage: eval \"$(%s --completion-script)\"\n", t);
     fprintf(out, "_%s_complete() {\n", fn_suffix);
     fprintf(out, "    local IFS=$'\\n'\n");
+    fprintf(out, "    local cline=\"${COMP_LINE:-${COMP_WORDS[*]}}\"\n");
+    fprintf(out, "    local cpoint=\"${COMP_POINT:-${#cline}}\"\n");
+    fprintf(out, "    local bin=\"${COMP_WORDS[0]:-%s}\"\n", t);
+    fprintf(out, "    if [ ! -x \"$bin\" ] && ! command -v \"$bin\" >/dev/null 2>&1; then\n");
+    fprintf(out, "        bin=\"%s\"\n", t);
+    fprintf(out, "    fi\n");
     fprintf(out, "    local out\n");
-    fprintf(out, "    out=$(COMP_LINE=\"${COMP_LINE}\" COMP_POINT=\"${COMP_POINT}\" %s --complete-line 2>/dev/null)\n", t);
+    fprintf(out, "    out=$(COMP_LINE=\"$cline\" COMP_POINT=\"$cpoint\" \"$bin\" --complete-line 2>/dev/null)\n");
+    fprintf(out, "    local prefix_line=\"${cline:0:$cpoint}\"\n");
+    fprintf(out, "    local raw_cur=\"\"\n");
+    fprintf(out, "    if [[ -n \"$prefix_line\" && \"$prefix_line\" != *[[:space:]] ]]; then\n");
+    fprintf(out, "        raw_cur=\"${prefix_line##*[[:space:]]}\"\n");
+    fprintf(out, "    fi\n");
+    fprintf(out, "    local wb_prefix=\"\"\n");
+    fprintf(out, "    if [[ -n \"${BASH_VERSION:-}\" && -n \"$raw_cur\" ]]; then\n");
+    fprintf(out, "        local wb=\"${COMP_WORDBREAKS:-}\"\n");
+    fprintf(out, "        local idx=$(( ${#raw_cur} - 1 ))\n");
+    fprintf(out, "        while [ \"$idx\" -ge 0 ]; do\n");
+    fprintf(out, "            local ch=\"${raw_cur:$idx:1}\"\n");
+    fprintf(out, "            if [[ \"$wb\" == *\"$ch\"* ]]; then\n");
+    fprintf(out, "                wb_prefix=\"${raw_cur:0:$((idx + 1))}\"\n");
+    fprintf(out, "                break\n");
+    fprintf(out, "            fi\n");
+    fprintf(out, "            idx=$(( idx - 1 ))\n");
+    fprintf(out, "        done\n");
+    fprintf(out, "    fi\n");
     fprintf(out, "    COMPREPLY=()\n");
     fprintf(out, "    if [ -n \"$out\" ]; then\n");
     fprintf(out, "        local line\n");
     fprintf(out, "        while IFS= read -r line; do\n");
-    fprintf(out, "            [ -n \"$line\" ] && COMPREPLY+=(\"$line\")\n");
+    fprintf(out, "            [ -z \"$line\" ] && continue\n");
+    fprintf(out, "            if [ -n \"$wb_prefix\" ] && [[ \"$line\" == \"$wb_prefix\"* ]]; then\n");
+    fprintf(out, "                line=\"${line#\"$wb_prefix\"}\"\n");
+    fprintf(out, "            fi\n");
+    fprintf(out, "            COMPREPLY+=(\"$line\")\n");
     fprintf(out, "        done <<< \"$out\"\n");
     fprintf(out, "    fi\n");
-    fprintf(out, "    if [ \"${#COMPREPLY[@]}\" -eq 1 ] && [[ \"${COMPREPLY[0]}\" == *= ]]; then\n");
-    fprintf(out, "        type compopt >/dev/null 2>&1 && compopt -o nospace\n");
+    fprintf(out, "    if [ \"${#COMPREPLY[@]}\" -eq 1 ]; then\n");
+    fprintf(out, "        case \"${COMPREPLY[0]}\" in\n");
+    fprintf(out, "            *=|*/|*:)\n");
+    fprintf(out, "                if [[ -n \"${BASH_VERSION:-}\" ]] && type compopt >/dev/null 2>&1; then\n");
+    fprintf(out, "                    compopt -o nospace\n");
+    fprintf(out, "                fi\n");
+    fprintf(out, "                ;;\n");
+    fprintf(out, "        esac\n");
     fprintf(out, "    fi\n");
     fprintf(out, "}\n");
     fprintf(out, "complete -o default -F _%s_complete %s\n", fn_suffix, t);

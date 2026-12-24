@@ -177,8 +177,8 @@ deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
 
 # [Fedora / RPM] - PRIORITY 2 (rpm-pkg & util_dvf)
 # HTTP-first Fedora mirror for zero-OpenSSL Layer 0 rescue; swap to https:// when a TLS driver is attached.
-rpm http://dl.fedoraproject.org/pub/fedora/linux/releases/41/Everything/x86_64/os
-#rpm http://dl.fedoraproject.org/pub/fedora/linux/releases/41/Everything/aarch64/os
+rpm https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/x86_64/os
+#rpm https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/aarch64/os
 
 # [Arch Linux / ALPM] - PRIORITY 3 (arch-pkg & pacfiend)
 # HTTP-first Arch mirror for zero-OpenSSL Layer 0 rescue; swap to https:// when a TLS driver is attached.

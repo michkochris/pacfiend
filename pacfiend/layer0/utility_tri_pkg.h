@@ -321,8 +321,21 @@ typedef enum {
     UTILITY_COMPLETE_MODE_ARCHUTILS = 1,
     UTILITY_COMPLETE_MODE_DVF       = 2,
     UTILITY_COMPLETE_MODE_RUNEPKG   = 3,
-    UTILITY_COMPLETE_MODE_PACFIEND  = 4
+    UTILITY_COMPLETE_MODE_PACFIEND  = 4,
+    UTILITY_COMPLETE_MODE_CRACKPKG  = 5
 } utility_complete_mode_t;
+
+/* Callback-first context-aware dropdown suggestions for COMP_LINE / COMP_POINT */
+utility_error_t utility_tri_pkg_complete_line_cb(
+    const utility_tri_cfg_t *cfg,
+    utility_distro_id_t default_distro,
+    utility_complete_mode_t mode,
+    const char *comp_line,
+    size_t comp_point,
+    size_t max_results,
+    utility_ac_match_fn cb,
+    void *ctx
+);
 
 /* Emit newline-delimited dropdown suggestions for COMP_LINE / COMP_POINT */
 utility_error_t utility_tri_pkg_complete_line(

@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 #define UTILITY_CFG_PATH_MAX        1024
-#define UTILITY_CFG_URL_MAX         1024
+#define UTILITY_CFG_URL_MAX        4096
 #define UTILITY_CFG_STR_MAX          128
 
 #define UTILITY_CONFIG_ENV_VAR      "ARCH_UTILS_CONFIG_PATH"
@@ -42,7 +42,7 @@ extern "C" {
 #define UTILITY_DEFAULT_ARCH_DIR    "/srv/lib/arch-utils_dir/arch-utils_db/arch"
 #define UTILITY_DEFAULT_TARGET_ROOT "/srv/lib/arch-utils_dir/install_dir"
 #define UTILITY_DEFAULT_MIRROR_URL        "http://deb.debian.org/debian"
-#define UTILITY_DEFAULT_FEDORA_MIRROR_URL "http://dl.fedoraproject.org/pub/fedora/linux/releases/41/Everything/x86_64/os"
+#define UTILITY_DEFAULT_FEDORA_MIRROR_URL "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/x86_64/os"
 #define UTILITY_DEFAULT_ARCH_MIRROR_URL   "http://geo.mirror.pkgbuild.com/core/os/x86_64"
 #define UTILITY_DEFAULT_ARCH_REPO_NAME    "core"
 #define UTILITY_DEFAULT_SUITE             "trixie"

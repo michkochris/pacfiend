@@ -84,15 +84,15 @@ banner:
 	@printf "$(C_NEON)  Toolchain: $(EFFECTIVE_TOOLCHAIN) ($(CC)) | Layer 0: $(LAYER0_DIR)$(C_RESET)\n"
 	@printf "$(C_NEON)$(C_BOLD)==============================================================================$(C_RESET)\n"
 
-%.pfl0.o: $(LAYER0_DIR)/%.c
+%.pfl0.o: $(LAYER0_DIR)/%.c | banner
 	@printf "$(C_TOXIC)  CC  [PACF-L0]  $(notdir $<)$(C_RESET)\n"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
-%.pf.o: %.c
+%.pf.o: %.c | banner
 	@printf "$(C_NEON)  CC  [PACF-CLI] $<$(C_RESET)\n"
 	@$(CC) $(CFLAGS) -DPACFIEND_STANDALONE_BUILD -c $< -o $@
 
-%.ck.o: %.c
+%.ck.o: %.c | banner
 	@printf "$(C_RED)  CC  [CRACK]    $<$(C_RESET)\n"
 	@$(CC) $(CFLAGS) -DCRACKPKG_STANDALONE_BUILD -c $< -o $@
 

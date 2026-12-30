@@ -21,20 +21,39 @@ PREFIX     ?= /usr/local
 DESTDIR    ?=
 ETCDIR     ?= /etc
 
+# --- DUAL TOOLCHAIN AUTO-DETECTION (GCC DEFAULT <-> CLANG NOS) ---
 ifeq ($(TOOLCHAIN),auto)
-  ifneq ($(shell command -v clang 2>/dev/null),)
-    EFFECTIVE_TOOLCHAIN := clang
+  ifneq ($(filter undefined default,$(origin CC)),)
+    ifneq ($(shell command -v gcc 2>/dev/null),)
+      EFFECTIVE_TOOLCHAIN := gcc
+    else ifneq ($(shell command -v clang 2>/dev/null),)
+      EFFECTIVE_TOOLCHAIN := clang
+    else
+      EFFECTIVE_TOOLCHAIN := gcc
+    endif
   else
-    EFFECTIVE_TOOLCHAIN := gcc
+    ifneq ($(findstring clang,$(CC))$(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
+      EFFECTIVE_TOOLCHAIN := clang
+    else
+      EFFECTIVE_TOOLCHAIN := gcc
+    endif
   endif
 else
   EFFECTIVE_TOOLCHAIN := $(TOOLCHAIN)
 endif
 
 ifeq ($(EFFECTIVE_TOOLCHAIN),clang)
-  CC ?= clang
+  ifneq ($(filter undefined default,$(origin CC)),)
+    CC := clang
+  else ifeq ($(TOOLCHAIN),clang)
+    CC := clang
+  endif
 else
-  CC ?= gcc
+  ifneq ($(filter undefined default,$(origin CC)),)
+    CC := gcc
+  else ifeq ($(TOOLCHAIN),gcc)
+    CC := gcc
+  endif
 endif
 
 ifeq ($(STATIC),1)
@@ -47,7 +66,9 @@ endif
 # Auto-detect exported layer0/ directory or flat in-tree omnivault/ layout
 LAYER0_DIR := $(if $(wildcard layer0/utility_config.c),layer0,.)
 
-BASE_CFLAGS = -std=c89 -Wall -Wextra -Werror -Wno-stringop-truncation -O2 -DNDEBUG \
+GCC_WARN_FLAGS := $(if $(filter gcc,$(EFFECTIVE_TOOLCHAIN))$(filter 1,$(STATIC)),-Wno-stringop-truncation,)
+
+BASE_CFLAGS = -std=c89 -Wall -Wextra -Werror $(GCC_WARN_FLAGS) -O2 -DNDEBUG \
               -D_GNU_SOURCE -D_XOPEN_SOURCE=700 -I. -I$(LAYER0_DIR) $(STATIC_FLAGS)
 CFLAGS     := $(BASE_CFLAGS) $(CFLAGS)
 LDFLAGS     = -pthread $(STATIC_FLAGS)

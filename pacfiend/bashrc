@@ -1,0 +1,26 @@
+# ==============================================================================
+# pacfiend — Shell PATH & Binary Autocomplete Helper
+# ==============================================================================
+# Usage (current shell):   source ./bashrc
+# Usage (permanent):       echo "source $(pwd)/bashrc" >> ~/.bashrc
+# ==============================================================================
+
+_pacfiend_repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+_pacfiend_bin_dir="${_pacfiend_repo_dir}/_install/bin"
+
+if [ -d "${_pacfiend_bin_dir}" ]; then
+    case ":${PATH}:" in
+        *":${_pacfiend_bin_dir}:"*) ;;
+        *) export PATH="${_pacfiend_bin_dir}:${PATH}" ;;
+    esac
+fi
+
+if command -v pacfiend >/dev/null 2>&1; then
+    eval "$(pacfiend --completion-script 2>/dev/null)"
+fi
+
+if command -v crackpkg >/dev/null 2>&1; then
+    eval "$(crackpkg --completion-script 2>/dev/null)"
+fi
+
+unset _pacfiend_repo_dir _pacfiend_bin_dir

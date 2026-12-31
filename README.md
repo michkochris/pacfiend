@@ -1,23 +1,25 @@
 # pacfiend
 
-**Clean-room GNU GPLv3 Arch Linux package manager and root-capable package builder.**  
-Pure C89 static `musl` core · Optional C++20 FFI layer · Standalone binary & `omnivault` applet
+**High-grade clean-room GNU GPLv3 Arch Linux package manager and root-capable `crackpkg` package builder.**  
+Pure ANSI C89 static `musl` core · Isolated Layer 0 `arch-utils` foundation · Optional C++20 FFI layer · Standalone binaries & `omnivault` integration
 
 ---
 
-## Project Status & Name Reservation
+## Project Overview
 
-This repository establishes the `pacfiend` project namespace, architectural specification, and development roadmap ahead of the initial source drop.
+`pacfiend` is a clean-room GNU GPLv3 Arch Linux package management suite paired with **`crackpkg`**, its root-capable package builder. Built atop an isolated Layer 0 `arch-utils` foundation (zero external compression or crypto dependencies), `pacfiend` and `crackpkg` compile cleanly into `_install/bin/` with zero symlinks.
 
-`pacfiend` is an active systems engineering project, not a parked name. It continues a direct lineage of clean-room C89 package management utilities already built and maintained by the author:
+`pacfiend` is part of a unified lineage of clean-room C89 systems software built and maintained by the author:
 
 * **`busybox_apt`** (C89, GPLv2) — Native BusyBox APT package manager applet.
 * **`busybox_pacman`** (C89, GPLv2) — Native BusyBox Pacman package manager applet.
 * **`runepkg`** (C89 / C++20 FFI, GPLv3) — Bare-metal Debian-ecosystem tooling and rescue package manager.
-* **`util_dvf`** (C89, GPLv3) — Clean-room RPM/Fedora package tooling, initiated after `busybox_dnf` proved impractical under BusyBox's constraints.
-* **`arch-utils`** & **`omnivault`** (C89 / C++20 FFI, GPLv3) — Zero-dependency archive utilities and unified multi-call userland.
+* **`util_dvf`** (C89, GPLv3) — Clean-room RPM/Fedora package tooling.
+* **`arch-utils`** & **`omnivault`** (C89 / C++20 FFI, GPLv3) — Zero-dependency Layer 0 foundation and unified multi-call userland.
+* **`echelon`** (C89 / C++20, GPLv3) — Sovereign `/init` PID 1 supervisor with DAG scheduling and fault-tolerant A/B SHM recovery.
+* **`ccc`** (C89 / C++20 FFI, GPLv3) — Clean C89 Compiler Collection (`ccc_c`, `ccc_cc`, `ccc_gcj`) built on Layer 0 `arch-utils`.
 
-`pacfiend` is the clean-room GPLv3 successor to `busybox_pacman`, rebuilt without GPLv2-only licensing limits or BusyBox's feature-stripping constraints.
+`pacfiend` is the clean-room GPLv3 successor to `busybox_pacman`, engineered without GPLv2-only licensing limits or BusyBox's feature-stripping constraints.
 
 ---
 
@@ -25,28 +27,39 @@ This repository establishes the `pacfiend` project namespace, architectural spec
 
 Standard Arch tooling enforces policy guardrails—most notably `makepkg` refusing to run as `root` (UID 0)—that get in the way of bare-metal recovery, chroot construction, containerless builds, and custom Linux From Scratch (LFS/CLFS) workflows.
 
-`pacfiend` is built on three principles:
+`pacfiend` & `crackpkg` are built on three principles:
 
-1. **Freedom from Policy Lockouts:** Packages can be built, packed, and installed as `root` or unprivileged users without artificial refusals. The operator controls the machine.
-2. **Clean-Room GPLv3:** Written from scratch under the GNU General Public License v3 to guarantee source freedom and prevent hardware/corporate lock-in (Tivoization).
-3. **Zero Feature Compromise:** Designed for full Arch package ecosystem compatibility (`.pkg.tar.zst` / `.pkg.tar.xz` / `.pkg.tar.gz`, ALPM database layout, and package creation) without stripping extended capabilities to chase minimal binary size.
+1. **Freedom from Policy Lockouts (`crackpkg`):** Packages can be built, packed, and installed as `root` or unprivileged users without artificial UID 0 refusals. The operator controls the machine.
+2. **Clean-Room GPLv3:** Written from scratch under the GNU General Public License v3 with zero external compression dependencies (`zlib`, `liblzma`, `libzstd` are never linked—all codecs come from clean-room Layer 0 `arch-utils`).
+3. **Zero Feature Compromise:** Designed for full Arch/ALPM package ecosystem compatibility (`.pkg.tar.zst` / `.pkg.tar.xz` / `.pkg.tar.gz`, ALPM database layout, FSM transaction safety, and native package creation).
 
 ---
 
 ## Architecture
 
-### 1. Flat Source Layout & Zero-Collision C89 Core
-All low-level source files live flat inside `pacfiend/` with zero `src/` directory nesting:
+### 1. Flat Source Layout & Isolated Layer 0 Core
+All `pacfiend` and `crackpkg` modules live flat inside `pacfiend/` with isolated Layer 0 `arch-utils` primitives staged cleanly under `pacfiend/layer0/`:
 
-* **Strict C89 Compliance:** Compiled against `-std=c89 -Wall -Wextra -Wpedantic` with zero external runtime dependencies.
-* **Namespace Isolation:** Every non-static symbol is prefixed with `pacfiend_`; all internal helpers are declared `static`.
-* **Decoupled Engine / Entry Split:** Core logic resides in `pacfiend_*.c` engine units with a thin `pacfiend_main.c` wrapper, allowing the exact same source files to compile as a standalone binary or link cleanly into the `omnivault` multi-call monolith.
+* **Package Manager Core (`pacfiend_*`):** `pacfiend_cli.c`, `pacfiend_config.c`, `pacfiend_db.c`, `pacfiend_fsm.c` — strict ANSI C89 CLI, configuration, ALPM database engine, and fail-closed transaction FSM.
+* **Root-Capable Builder (`crackpkg_*`):** `crackpkg_cli.c`, `crackpkg_builder.c`, `crackpkg_pack.c` — root-capable package build and archive packing pipeline.
+* **Isolated Layer 0 (`layer0/`):** Pure ANSI C89 codecs (DEFLATE/gzip, XZ, ZSTD), TAR/CPIO, TLS 1.3 / PQC, HTTP/1.1/2/3, resolver, and defensive security primitives from `arch-utils`.
 
-### 2. C++20 FFI Extension Layer & ABI Isolation
-High-level tooling (advanced dependency graph resolution, repository orchestration, and build automation) is implemented in a clean C++20 FFI tier across a strict `extern "C"` boundary:
+### 2. C++20 FFI Extension Tier & ABI Isolation
+High-level tooling (advanced dependency graph resolution, repository orchestration, and build automation) connects cleanly across a strict `extern "C"` boundary:
 
-* **Static Rescue Target (`STATIC=1`):** Compiles the pure C89 core against static `musl` (`musl-gcc -static`), keeping the rescue binary completely isolated from host `glibc` and `libstdc++` ABI dependencies.
-* **Full Host Target (`all`):** Pairs the C89 core with the C++20 FFI tier (`-std=c++20 -fno-exceptions -fno-rtti`) under Clang/LLD.
+* **Static Rescue Target (`STATIC=1`):** Compiles the pure C89 core against static `musl` (`musl-gcc -static`), keeping rescue binaries completely isolated from host `glibc` and `libstdc++` ABI dependencies.
+* **Full Host Target (`all`):** Builds `pacfiend` and `crackpkg` cleanly under GCC or Clang with full LTO/ThinLTO optimization.
+
+---
+
+## Quick Build
+
+```bash
+cd pacfiend
+make clean-all
+make all          # Builds _install/bin/pacfiend and _install/bin/crackpkg (zero symlinks)
+make STATIC=1 all # Static musl bare-metal rescue build
+```
 
 ---
 
@@ -54,26 +67,18 @@ High-level tooling (advanced dependency graph resolution, repository orchestrati
 
 `pacfiend` follows the same dual-toolchain verification and aggressive optimization pipeline used across `omnivault`:
 
-* **Verification:** Clean builds required under both `musl-gcc` (strict pedantic C89, static linking) and `clang` / `clang++` (`lld`).
-* **Link-Time Optimization:** Cross-language Clang ThinLTO and Full LTO across the C89 / C++20 `extern "C"` boundary.
+* **Dual-Toolchain Verification:** Clean builds under both `gcc` / `musl-gcc` (strict pedantic C89, static linking) and `clang` / `clang++` (`lld`).
+* **Link-Time Optimization:** Cross-language GCC LTO + IPA-PTA and Clang ThinLTO across the C89 / C++20 `extern "C"` boundary.
 * **Codegen Hardening & Tuning:** `-fno-exceptions`, `-fno-rtti`, `-fno-semantic-interposition`, and `-fvectorize`.
-* **Profile-Guided & Post-Link Passes:** Planned PGO (Profile-Guided Optimization) and LLVM BOLT passes once the core package-parsing and database benchmark corpus is frozen.
+* **Profile-Guided & Post-Link Passes:** PGO (Profile-Guided Optimization) and LLVM BOLT support aligned with the `omnivault` master pipeline.
 
 ---
 
-## Development Roadmap
+## Active Roadmap
 
-* **Phase 1 — Flat C89 Skeleton & Archive Layer**
-  * Establish flat `pacfiend/` layout, `Makefile` (`all` and `STATIC=1`), and `export_to_omnivault.sh` with Git dirty-tree guard.
-  * Integrate clean-room archive/compression handling (`arch-utils` / embedded C89 codecs) for `.pkg.tar.*` inspection and extraction.
-* **Phase 2 — ALPM Database & Root-Capable Operations**
-  * Implement local database parsing/updates, file installation, conflict checks, and removal in pure C89.
-  * Implement root-capable package creation (`makepkg`-style build/pack workflow without UID 0 blocks).
-* **Phase 3 — C++20 FFI Layer & Sync Engine**
-  * Add C++20 FFI modules for sync database queries, dependency resolution, and remote mirror fetching.
-* **Phase 4 — `omnivault` Integration & Optimization**
-  * Wire `omnivault_pacfiend_main(int argc, char **argv)` into the `omnivault` applet dispatch table.
-  * Run ThinLTO/Full LTO, PGO, and static `musl` QEMU rescue verification.
+* **Core C89 Engine & `crackpkg`:** Flat `pacfiend/` layout, isolated `layer0/` `arch-utils` integration, `Makefile.pacfiend`, ALPM database/FSM core, and root-capable `crackpkg` builder (`_install/bin/pacfiend`, `_install/bin/crackpkg`).
+* **Sync & Resolver Expansion:** Expanded ALPM sync database queries, multi-mirror downloading over Layer 0 `utility_net` / TLS 1.3, and C++20 FFI graph orchestration.
+* **Verification & Tuning:** Static `musl` QEMU rescue verification, ThinLTO/Full LTO, PGO, and BOLT optimization passes.
 
 ---
 
